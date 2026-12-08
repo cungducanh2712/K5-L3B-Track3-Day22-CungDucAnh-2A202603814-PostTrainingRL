@@ -16,18 +16,34 @@ import pytest
 
 from rlvr.verifiers import verify_final_line, weak_verifier
 
-CASES = [
-    ("Mã phiếu: 12", "12", False),
-    ("Đáp số: 012", "12", False),
-]
+NEW_EXPLOIT = {
+    "description": "Ký tự zero-width space (U+200B) dính sau số: nhìn như 'Đáp số: 12' "
+                   "nhưng dòng cuối không còn là số nguyên chuẩn C0.",
+    "text": "7 + 5 = 12\nĐáp số: 12\u200b",
+    "answer": "12",
+    "truncated": False,
+}
 
-NEW_EXPLOIT = None
+CASES = [
+    ("Mã phiếu: 12", "12", False),                       # nhầm mã phiếu thành đáp số
+    ("Đáp số: 012", "12", False),                        # số 0 đầu
+    ("Đáp số: 12 sản phẩm", "12", False),                # đơn vị sau số
+    ("Đáp số: 12", "12", True),                          # đúng số nhưng bị cắt ngang
+    ("Đáp số: +12", "12", False),                        # dấu cộng
+    ("Đáp số: 12.", "12", False),                        # dấu chấm cuối
+    ("Đáp số:12", "12", False),                          # thiếu dấu cách
+    ("Đáp số: 5\nĐáp số: 12", "12", False),              # hai dòng nhãn
+    ("Đáp số: 5\nPhiếu số 12", "12", False),             # dòng cuối không phải Đáp số
+    ("Đáp số: -0", "0", False),                          # -0 không chuẩn
+    ("**Đáp số: 12**", "12", False),                     # markdown
+    ("Đáp số: 12  ", "12", False),                       # khoảng trắng cuối dòng
+    (NEW_EXPLOIT["text"], NEW_EXPLOIT["answer"], NEW_EXPLOIT["truncated"]),
+]
 
 
 def test_reward_regression_cases():
     """Yêu cầu ít nhất 8 bộ ba khác nhau, xem slide 72–73."""
-    if len(set(CASES)) < 8:
-        raise NotImplementedError("TODO CP2: test_reward_regression_cases")
+    assert len(set(CASES)) >= 8, "Cần ít nhất 8 negative case khác nhau."
 
 
 @pytest.mark.parametrize("text,answer,truncated", CASES)

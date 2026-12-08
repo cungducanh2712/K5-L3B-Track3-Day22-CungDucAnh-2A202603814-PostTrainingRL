@@ -1,5 +1,33 @@
 """Conversational reward callbacks for TRL."""
 
+from rlvr.verifiers import parse_final_line, verify_final_line
+
+
+def _plain_int(value) -> bool:
+    return type(value) is int
+
+
+def _texts(completions) -> list[str]:
+    if not isinstance(completions, list):
+        raise ValueError("completions phải là list.")
+    texts = []
+    for completion in completions:
+        if (not isinstance(completion, list) or len(completion) != 1
+                or not isinstance(completion[0], dict)
+                or not isinstance(completion[0].get("content"), str)):
+            raise ValueError("Mỗi completion phải là list một message có content str.")
+        texts.append(completion[0]["content"])
+    return texts
+
+
+def _token_lists(completion_ids) -> list[list[int]]:
+    if not isinstance(completion_ids, list):
+        raise ValueError("completion_ids phải là list.")
+    for ids in completion_ids:
+        if not isinstance(ids, list) or not all(_plain_int(t) and t >= 0 for t in ids):
+            raise ValueError("Token ID phải là int không âm.")
+    return completion_ids
+
 
 def correctness_reward(completions, answer, completion_ids, **kwargs) -> list[float]:
     """Trả điểm C1 theo thứ tự batch, xem slide 79.
@@ -24,7 +52,29 @@ def correctness_reward(completions, answer, completion_ids, **kwargs) -> list[fl
     #        truncated = len(ids) >= max_len và không có EOS nào trong ids
     #        điểm = verify_final_line(text, ans, truncated)
     # 4. return list điểm (float), đúng thứ tự batch.
-    raise NotImplementedError("TODO CP2: correctness_reward")
+    texts = _texts(completions)
+    ids_list = _token_lists(completion_ids)
+    if not isinstance(answer, list) or not len(texts) == len(answer) == len(ids_list):
+        raise ValueError("completions, answer và completion_ids phải cùng độ dài.")
+    max_len = kwargs.get("max_len", 128)
+    if not _plain_int(max_len) or max_len < 1:
+        raise ValueError("max_len phải là int dương.")
+    eos = set()
+    single = kwargs.get("eos_token_id")
+    many = kwargs.get("eos_token_ids")
+    if single is not None:
+        eos.add(single)
+    if many is not None:
+        if not isinstance(many, (list, tuple)):
+            raise ValueError("eos_token_ids phải là list.")
+        eos.update(many)
+    if not all(_plain_int(e) and e >= 0 for e in eos):
+        raise ValueError("EOS phải là int không âm.")
+    scores = []
+    for text, ans, ids in zip(texts, answer, ids_list):
+        truncated = len(ids) >= max_len and not any(t in eos for t in ids)
+        scores.append(float(verify_final_line(text, ans, truncated)))
+    return scores
 
 
 def format_reward(completions, **kwargs) -> list[float]:
@@ -38,7 +88,7 @@ def format_reward(completions, **kwargs) -> list[float]:
     # Pseudo-code
     # 1. Kiểm tra cấu trúc completion như correctness_reward.
     # 2. Mỗi completion: 0.1 nếu parse_final_line(content) không phải None, ngược lại 0.0
-    raise NotImplementedError("TODO CP2: format_reward")
+    return [0.1 if parse_final_line(text) is not None else 0.0 for text in _texts(completions)]
 
 
 def overlong_penalty(completion_ids, max_len: int = 128, cache: int = 16, **kwargs) -> list[float]:
@@ -58,4 +108,18 @@ def overlong_penalty(completion_ids, max_len: int = 128, cache: int = 16, **kwar
     #        L <= start      -> 0.0
     #        start < L < max_len -> giảm tuyến tính từ 0 về -1
     #        L >= max_len    -> -1.0
-    raise NotImplementedError("TODO CP2: overlong_penalty")
+    if not _plain_int(max_len) or max_len < 1:
+        raise ValueError("max_len phải là int dương.")
+    if not _plain_int(cache) or not 1 <= cache <= max_len:
+        raise ValueError("cache phải thỏa 1 <= cache <= max_len.")
+    start = max_len - cache
+    penalties = []
+    for ids in _token_lists(completion_ids):
+        length = len(ids)
+        if length <= start:
+            penalties.append(0.0)
+        elif length >= max_len:
+            penalties.append(-1.0)
+        else:
+            penalties.append(-(length - start) / cache)
+    return penalties
